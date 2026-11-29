@@ -1,9 +1,5 @@
 #!/usr/bin/make -f
 #export DH_VERBOSE = 1
-#export DEB_BUILD_MAINT_OPTIONS = hardening=+all
-
-#export DEB_CFLAGS_MAINT_APPEND  = -Wall -pedantic
-#export DEB_LDFLAGS_MAINT_APPEND = -Wl,--as-needed
 
 %:
 	dh $@
@@ -11,3 +7,23 @@
 override_dh_auto_configure:
 	dh_auto_configure -- --disable-static --with-dovecot=/usr/lib/dovecot
 
+# The plugin is a Dovecot loadable module: dovecot checks at load time that
+# the module was built for the same ABI series as the running dovecot. Pin
+# the runtime dependency to the dovecot series this package was built
+# against (dovecot-dev and dovecot-core share the same source version), so
+# security updates within the series stay installable.
+override_dh_gencontrol:
+	@set -e; \
+	ver=$$(dpkg-query -f '$${Version}' -W dovecot-dev); \
+	if echo "$$ver" | grep -q ':'; then \
+		epoch=$${ver%%:*}:; upstream=$${ver#*:}; \
+	else \
+		epoch=; upstream=$$ver; \
+	fi; \
+	upstream=$${upstream%%-*}; \
+	maj=$$(echo "$$upstream" | cut -d. -f1); \
+	min=$$(echo "$$upstream" | cut -d. -f2); \
+	mic=$$(echo "$$upstream" | cut -d. -f3 | sed 's/[^0-9].*//'); \
+	echo "dovecot:Version=$$epoch$$upstream" >> debian/dovecot-elastic.substvars; \
+	echo "dovecot:NextVersion=$$epoch$$maj.$$min.$$(($$mic + 1))~" >> debian/dovecot-elastic.substvars
+	dh_gencontrol

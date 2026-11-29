@@ -1057,25 +1057,54 @@ fts_backend_elastic_lookup(struct fts_backend *_backend, struct mailbox *box,
                            struct fts_result *result)
 {
     f_debug("start");
-    struct fts_multi_result *result_multi = p_new(result->pool, struct fts_multi_result, 1);
     struct mailbox *const boxes[] = {box, NULL};
+    struct fts_result *box_result;
+    int ret;
+
+#if defined(DOVECOT_PREREQ) && DOVECOT_PREREQ(2,3,19)
+    struct fts_multi_result *result_multi = p_new(result->pool, struct fts_multi_result, 1);
+    i_zero(result_multi);
     result_multi->pool = result->pool;
     result_multi->search_state = result->search_state;
-    int ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, result_multi);
 
-    /* Copy values from first result */
-    struct fts_result *box_result = result_multi->box_results;
+    ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, result_multi);
+    box_result = result_multi->box_results;
     result->box = box;
-    f_debug("definite_uids %p", box_result->definite_uids);
-    f_debug("maybe_uids %p", box_result->maybe_uids);
-    f_debug("scores %p", box_result->scores);
-    if (array_is_created(&box_result->definite_uids))
-        result->definite_uids = box_result->definite_uids;
-    if (array_is_created(&box_result->maybe_uids))
-        result->maybe_uids = box_result->maybe_uids;
-    if (array_is_created(&box_result->scores))
-        result->scores = box_result->scores;
-    result->scores_sorted = box_result->scores_sorted;
+    if (box_result != NULL) {
+        /* Copy values from first result */
+        f_debug("definite_uids %p", box_result->definite_uids);
+        f_debug("maybe_uids %p", box_result->maybe_uids);
+        f_debug("scores %p", box_result->scores);
+        if (array_is_created(&box_result->definite_uids))
+            result->definite_uids = box_result->definite_uids;
+        if (array_is_created(&box_result->maybe_uids))
+            result->maybe_uids = box_result->maybe_uids;
+        if (array_is_created(&box_result->scores))
+            result->scores = box_result->scores;
+        result->scores_sorted = box_result->scores_sorted;
+    }
+#else
+    /* before dovecot 2.3.19 struct fts_result has no pool/search_state and
+       the caller initializes the result arrays: fetch via lookup_multi into
+       a datastack-pooled multi result and copy the values over */
+    struct fts_multi_result result_multi;
+
+    i_zero(&result_multi);
+    result_multi.pool = pool_datastack_create();
+
+    ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, &result_multi);
+    box_result = result_multi.box_results;
+    result->box = box;
+    if (box_result != NULL) {
+        if (array_is_created(&box_result->definite_uids))
+            array_append_array(&result->definite_uids, &box_result->definite_uids);
+        if (array_is_created(&box_result->maybe_uids))
+            array_append_array(&result->maybe_uids, &box_result->maybe_uids);
+        if (array_is_created(&box_result->scores))
+            array_append_array(&result->scores, &box_result->scores);
+        result->scores_sorted = box_result->scores_sorted;
+    }
+#endif
     f_debug("return %d", ret);
     return ret;
 }

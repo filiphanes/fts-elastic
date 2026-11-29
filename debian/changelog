@@ -1,3 +1,16 @@
+dovecot-elastic (0.1.0) unstable; urgency=medium
+
+  * Native package build targeting Debian 11 bullseye (Dovecot 2.3.13)
+    and Debian 12 bookworm (Dovecot 2.3.19); one build per distribution.
+  * Pin dovecot-core dependency to the Dovecot series the module was
+    built against (Dovecot rejects modules built for another ABI).
+  * Add Docker based build script (build-deb.sh) producing one .deb per
+    distribution plus a bare .so for manual installs; archived releases
+    build against archive.debian.org.
+  * Document OpenSearch usage.
+
+ -- Boudhayan Gupta <bgupta@kde.org>  Sat, 29 Nov 2026 00:00:00 +0300
+
 dovecot-elastic (0~201108-1) unstable; urgency=medium
 
   * Initial Debianisation

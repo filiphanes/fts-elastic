@@ -3,7 +3,11 @@ Section: mail
 Priority: optional
 Maintainer: Boudhayan Gupta <bgupta@kde.org>
 Build-Depends: debhelper-compat (= 12),
-               dovecot-dev (>= 2.2),
+               dh-autoreconf,
+               autoconf,
+               automake,
+               libtool,
+               dovecot-dev,
                libjson-c-dev
 Standards-Version: 4.4.1
 Homepage: https://www.github.com/filiphanes/fts-elastic
@@ -12,13 +16,19 @@ Vcs-Git: https://www.github.com/filiphanes/fts-elastic.git
 
 Package: dovecot-elastic
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}
-Description: secure POP3/IMAP server - Elasticsearch support
+Depends: dovecot-core (>= ${dovecot:Version}),
+         dovecot-core (<< ${dovecot:NextVersion}),
+         ${shlibs:Depends},
+         ${misc:Depends}
+Description: secure POP3/IMAP server - Elasticsearch/OpenSearch FTS backend
  Dovecot is a mail server whose major goals are security and extreme
  reliability. It tries very hard to handle all error conditions and verify
  that all data is valid, making it nearly impossible to crash. It supports
  mbox/Maildir and its own dbox/mdbox formats, and should also be pretty
  fast, extensible, and portable.
  .
- This package provides Elasticsearch full text search support for Dovecot.
-
+ This package provides an Elasticsearch/OpenSearch full text search (FTS)
+ backend for Dovecot. The module is built against the Dovecot development
+ files of the target distribution and must match the installed Dovecot
+ minor version (Dovecot refuses to load modules built for a different
+ ABI/series).
