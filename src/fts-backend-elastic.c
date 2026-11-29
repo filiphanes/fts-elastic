@@ -267,8 +267,10 @@ fts_backend_elastic_get_last_uid(struct fts_backend *_backend,
         _backend->ns->owner != NULL ? _backend->ns->owner->username : "-",
         box_guid);
 
+    elastic_results = NULL;
     ret = elastic_connection_search(backend->conn, pool, query, &elastic_results);
-    if (elastic_results[0] != NULL && seq_range_count(&elastic_results[0]->uids) > 0) {
+    if (ret >= 0 && elastic_results != NULL &&
+        elastic_results[0] != NULL && seq_range_count(&elastic_results[0]->uids) > 0) {
         struct seq_range_iter iter;
         seq_range_array_iter_init(&iter, &elastic_results[0]->uids);
         seq_range_array_iter_nth(&iter, 0, last_uid_r);
@@ -277,8 +279,8 @@ fts_backend_elastic_get_last_uid(struct fts_backend *_backend,
         *last_uid_r = 0;
     }
 
-    pool_unref(&pool);
     str_free(&query);
+    pool_unref(&pool);
 
     if (ret < 0) {
         f_debug("return -1");
@@ -670,7 +672,7 @@ static int fts_backend_elastic_rescan(struct fts_backend *_backend)
     existing_guids = str_new(pool, 512);
     p_array_init(&uids, pool, 4*1024);
     p_array_init(&expunged_uids, pool, 512);
-	struct elastic_result **elastic_results;
+	struct elastic_result **elastic_results = NULL;
     if (backend->backend.ns->owner) {
         username = backend->backend.ns->owner->username;
     }
@@ -770,7 +772,7 @@ static int fts_backend_elastic_rescan(struct fts_backend *_backend)
             continue;
         }
         array_clear(&expunged_uids);
-        if (elastic_results[0] != NULL) {
+        if (elastic_results != NULL && elastic_results[0] != NULL) {
             f_debug("appending result uids %d", seq_range_count(&elastic_results[0]->uids));
             array_append_array(&expunged_uids, &(elastic_results[0]->uids));
         }
@@ -781,7 +783,7 @@ static int fts_backend_elastic_rescan(struct fts_backend *_backend)
         f_debug("expunging uids");
         fts_backend_elastic_expunge_uids(_backend, box, expunged_uids);
 
-        if (elastic_results[0] == NULL) continue;
+        if (elastic_results == NULL || elastic_results[0] == NULL) continue;
         /* find missing and set last uid before first missing uid */
         seq_range_array_remove_seq_range(&uids, &elastic_results[0]->uids);
         seq_range_array_iter_init(&iter, &uids);
@@ -929,9 +931,9 @@ fts_backend_elastic_lookup_multi(struct fts_backend *_backend,
     struct elastic_fts_backend *backend = (struct elastic_fts_backend *)_backend;
     const char *operator_arg = (flags & FTS_LOOKUP_FLAG_AND_ARGS) ? "and" : "or";
     const char *box_guid = NULL;
-	struct elastic_result **elastic_results;
-	struct fts_result *fts_result;
-	ARRAY(struct fts_result) fts_results;
+    struct fts_result *fts_result;
+    struct elastic_result **elastic_results = NULL;
+    ARRAY(struct fts_result) fts_results;
 	HASH_TABLE(char *, struct mailbox *) mailboxes;
     unsigned int i = 0;
 	bool search_all_mailboxes;
@@ -1017,6 +1019,10 @@ fts_backend_elastic_lookup_multi(struct fts_backend *_backend,
 
     /* Send query to Elasticsearch */
     ret = elastic_connection_search(backend->conn, pool, query, &elastic_results);
+    if (ret < 0 || elastic_results == NULL) {
+        f_debug("return -1");
+        return -1;
+    }
 
 	for (i = 0; elastic_results[i] != NULL; i++);
     f_debug("hits %d, elastic_results length %d", ret, i);
@@ -1057,25 +1063,58 @@ fts_backend_elastic_lookup(struct fts_backend *_backend, struct mailbox *box,
                            struct fts_result *result)
 {
     f_debug("start");
-    struct fts_multi_result *result_multi = p_new(result->pool, struct fts_multi_result, 1);
     struct mailbox *const boxes[] = {box, NULL};
+    struct fts_result *box_result;
+    int ret;
+
+#if defined(DOVECOT_PREREQ) && DOVECOT_PREREQ(2,3,19)
+    struct fts_multi_result *result_multi = p_new(result->pool, struct fts_multi_result, 1);
+    i_zero(result_multi);
     result_multi->pool = result->pool;
     result_multi->search_state = result->search_state;
-    int ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, result_multi);
 
-    /* Copy values from first result */
-    struct fts_result *box_result = result_multi->box_results;
+    ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, result_multi);
+    box_result = result_multi->box_results;
     result->box = box;
-    f_debug("definite_uids %p", box_result->definite_uids);
-    f_debug("maybe_uids %p", box_result->maybe_uids);
-    f_debug("scores %p", box_result->scores);
-    if (array_is_created(&box_result->definite_uids))
-        result->definite_uids = box_result->definite_uids;
-    if (array_is_created(&box_result->maybe_uids))
-        result->maybe_uids = box_result->maybe_uids;
-    if (array_is_created(&box_result->scores))
-        result->scores = box_result->scores;
-    result->scores_sorted = box_result->scores_sorted;
+    if (box_result != NULL) {
+        /* Copy values from first result */
+        f_debug("definite_uids %p", box_result->definite_uids);
+        f_debug("maybe_uids %p", box_result->maybe_uids);
+        f_debug("scores %p", box_result->scores);
+        if (array_is_created(&box_result->definite_uids))
+            result->definite_uids = box_result->definite_uids;
+        if (array_is_created(&box_result->maybe_uids))
+            result->maybe_uids = box_result->maybe_uids;
+        if (array_is_created(&box_result->scores))
+            result->scores = box_result->scores;
+        result->scores_sorted = box_result->scores_sorted;
+    }
+#else
+    /* before dovecot 2.3.19 struct fts_result has no pool/search_state and
+       the caller initializes the result arrays: fetch via lookup_multi into
+       a temporary multi result and copy the values over. the multi result
+       pool must survive the nested ioloop inside http_client_wait, so it
+       cannot be a data stack pool. */
+    struct fts_multi_result result_multi;
+    pool_t pool = pool_alloconly_create("fts elastic lookup", 4096);
+
+    i_zero(&result_multi);
+    result_multi.pool = pool;
+
+    ret = fts_backend_elastic_lookup_multi(_backend, boxes, args, flags, &result_multi);
+    box_result = result_multi.box_results;
+    result->box = box;
+    if (box_result != NULL) {
+        if (array_is_created(&box_result->definite_uids))
+            array_append_array(&result->definite_uids, &box_result->definite_uids);
+        if (array_is_created(&box_result->maybe_uids))
+            array_append_array(&result->maybe_uids, &box_result->maybe_uids);
+        if (array_is_created(&box_result->scores))
+            array_append_array(&result->scores, &box_result->scores);
+        result->scores_sorted = box_result->scores_sorted;
+    }
+    pool_unref(&pool);
+#endif
     f_debug("return %d", ret);
     return ret;
 }
